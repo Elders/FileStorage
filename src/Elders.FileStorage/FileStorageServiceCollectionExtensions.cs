@@ -1,4 +1,5 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace FileStorage
 {
@@ -6,8 +7,7 @@ namespace FileStorage
     {
         public static IServiceCollection AddFileStorage(this IServiceCollection services)
         {
-            services.AddSingleton<IFileGenerator, FileGenerator>();
-            services.AddSingleton<FileGenerator>();
+            services.TryAddSingleton<IFileGenerator, FileGenerator>();
 
             return services;
         }

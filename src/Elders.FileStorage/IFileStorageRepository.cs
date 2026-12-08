@@ -1,19 +1,25 @@
 ﻿using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace FileStorage
 {
     public interface IFileStorageRepository
     {
-        /// <remarks>
-        /// meta data keys and values are escaped with Uri.EscapeUriString <see cref="System.Uri.EscapeUriString(string)"/> before uploading
-        /// </remarks>
-        Task UploadAsync(string fileName, byte[] data, IEnumerable<FileMeta> metaInfo, string format = "original");
-        Task<IFile> DownloadAsync(string fileName, string format = "original");
-        Task<string> GetFileUriAsync(string fileName, string format = "original");
-        Task<bool> FileExistsAsync(string fileName, string format = "original");
+        /// <summary>Replaces an existing file with the same name and format.</summary>
+        Task UploadAsync(string fileName, byte[] data, IEnumerable<FileMeta> metaInfo, string format = "original", CancellationToken cancellationToken = default);
+
+        /// <summary>Returns <c>null</c> when the file does not exist.</summary>
+        Task<IFile> DownloadAsync(string fileName, string format = "original", CancellationToken cancellationToken = default);
+
+        Task<string> GetFileUriAsync(string fileName, string format = "original", CancellationToken cancellationToken = default);
+
+        Task<bool> FileExistsAsync(string fileName, string format = "original", CancellationToken cancellationToken = default);
+
         Stream GetStream(string fileName, IEnumerable<FileMeta> metaInfo, string format = "original");
-        Task DeleteAsync(string fileName);
+
+        /// <summary>Removes the file in every format registered in the <see cref="IFileGenerator"/>. Succeeds when the file does not exist.</summary>
+        Task DeleteAsync(string fileName, CancellationToken cancellationToken = default);
     }
 }

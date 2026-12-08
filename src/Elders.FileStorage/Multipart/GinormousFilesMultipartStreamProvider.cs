@@ -61,7 +61,7 @@ namespace FileStorage
                     ContentDispositionHeaderValue contentDisposition = formContent.Headers.ContentDisposition;
                     string formFieldName = UnquoteToken(contentDisposition.Name) ?? string.Empty;
 
-                    string formFieldValue = await formContent.ReadAsStringAsync();
+                    string formFieldValue = await formContent.ReadAsStringAsync().ConfigureAwait(false);
                     this.FormData.Add(formFieldName, formFieldValue);
                 }
                 else

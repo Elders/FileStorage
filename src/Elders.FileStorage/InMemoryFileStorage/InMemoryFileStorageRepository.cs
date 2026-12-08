@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using FileStorage.FileFormats;
 
@@ -17,40 +18,31 @@ namespace FileStorage.InMemoryFileStorage
             this.storageSettings = storageSettings;
         }
 
-        public async Task<IFile> DownloadAsync(string fileName, string format = "original")
+        public async Task<IFile> DownloadAsync(string fileName, string format = "original", CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
 
-            var uri = await GetFileUriAsync(fileName, format).ConfigureAwait(false);
-            var key = GetKey(fileName, format);
+            if (storage.TryGetValue(GetKey(fileName, format), out var stored))
+                return new LocalFile(stored.Data, fileName);
 
-            if (string.IsNullOrEmpty(uri))
-            {
-                if (storageSettings.IsGenerationEnabled == true)
-                {
-                    var downloadResult = await DownloadAsync(fileName).ConfigureAwait(false);
-                    var file = storageSettings.Generator.Generate(downloadResult.Data, format);
-                    return new LocalFile(file.Data, fileName);
-                }
+            if (format == Original.FormatName || storageSettings.IsGenerationEnabled == false)
+                return null;
 
-                if (storageSettings.IsGenerationEnabled == false && format != Original.FormatName)
-                    throw new FileNotFoundException($"File {key} not found. Plugin in {typeof(IFileGenerator)} to generate it.");
+            var original = await DownloadAsync(fileName, Original.FormatName, cancellationToken).ConfigureAwait(false);
+            if (original is null)
+                return null;
 
-                throw new FileNotFoundException($"File {key} not found");
-            }
-
-            var fileBytes = storage[key].Data;
-
-            return new LocalFile(fileBytes, fileName);
+            var generated = storageSettings.Generator.Generate(original.Data, format);
+            return new LocalFile(generated.Data, fileName);
         }
 
-        public Task<bool> FileExistsAsync(string fileName, string format = "original")
+        public Task<bool> FileExistsAsync(string fileName, string format = "original", CancellationToken cancellationToken = default)
         {
             var key = GetKey(fileName, format);
             return Task.FromResult(storage.ContainsKey(key));
         }
 
-        public Task<string> GetFileUriAsync(string fileName, string format = "original")
+        public Task<string> GetFileUriAsync(string fileName, string format = "original", CancellationToken cancellationToken = default)
         {
             var key = GetKey(fileName, format);
             return Task.FromResult(storage.ContainsKey(key) ? key : string.Empty);
@@ -61,7 +53,7 @@ namespace FileStorage.InMemoryFileStorage
             throw new NotImplementedException();
         }
 
-        public Task UploadAsync(string fileName, byte[] data, IEnumerable<FileMeta> metaInfo, string format = "original")
+        public Task UploadAsync(string fileName, byte[] data, IEnumerable<FileMeta> metaInfo, string format = "original", CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
             if (data is null) throw new ArgumentNullException(nameof(data));
@@ -87,7 +79,7 @@ namespace FileStorage.InMemoryFileStorage
             return Task.CompletedTask;
         }
 
-        public Task DeleteAsync(string fileName)
+        public Task DeleteAsync(string fileName, CancellationToken cancellationToken = default)
         {
             foreach (var format in storageSettings.Generator.Formats)
             {

@@ -61,7 +61,7 @@ namespace FileStorage
                     ContentDispositionHeaderValue contentDisposition = formContent.Headers.ContentDisposition;
                     string formFieldName = UnquoteToken(contentDisposition.Name) ?? string.Empty;
 
-                    string formFieldValue = await formContent.ReadAsStringAsync();
+                    string formFieldValue = await formContent.ReadAsStringAsync().ConfigureAwait(false);
                     this.FormData.Add(formFieldName, formFieldValue);
                 }
                 else
@@ -71,11 +71,11 @@ namespace FileStorage
                     ContentDispositionHeaderValue contentDisposition = formContent.Headers.ContentDisposition;
                     contentDisposition.FileName = Guid.NewGuid().ToString();
 
-                    var stream = formContent.ReadAsStreamAsync().Result;
+                    var stream = await formContent.ReadAsStreamAsync().ConfigureAwait(false);
 
-                    var original = stream.ToByteArray();
+                    var original = await stream.ToByteArrayAsync().ConfigureAwait(false);
 
-                    await repository.UploadAsync(contentDisposition.FileName, original, new List<FileMeta>(), Original.FormatName);
+                    await repository.UploadAsync(contentDisposition.FileName, original, new List<FileMeta>(), Original.FormatName).ConfigureAwait(false);
 
                     foreach (var format in generator.Formats)
                     {
@@ -83,7 +83,7 @@ namespace FileStorage
                             continue;
 
                         var file = format.Generate(original);
-                        await repository.UploadAsync(contentDisposition.FileName, file.Data, new List<FileMeta> { new FileMeta("SourceName", contentDisposition.FileName) }, format.Name);
+                        await repository.UploadAsync(contentDisposition.FileName, file.Data, new List<FileMeta> { new FileMeta("SourceName", contentDisposition.FileName) }, format.Name).ConfigureAwait(false);
                     }
 
 
