@@ -1,116 +1,77 @@
-# ASP.NET Core
-# Build and test ASP.NET Core projects targeting .NET Core.
-# Add steps that run tests, create a NuGet package, deploy, and more:
-# https://docs.microsoft.com/azure/devops/pipelines/languages/dotnet-core
 trigger:
-    branches:
-      include:
+  branches:
+    include:
       - master
       - beta
       - preview
-    paths:
-      exclude:
-      - docs/CHANGELOG.md
+  paths:
+    exclude:
+      - CHANGELOG.md
 
 pool:
-  vmImage: 'ubuntu-latest'
-
-  container: elders/dotnet-npm:0.0.2
+  vmImage: windows-latest
 
 variables:
-  buildConfiguration: 'Release'
+  buildConfiguration: Release
 
-jobs:
-- job: Build
-  condition: true
-
-  steps:
+steps:
   - checkout: self
     clean: true
     persistCredentials: true
+    fetchDepth: 0
 
- - task: UseDotNet@2
-    displayName: 'Use .NET 6 Core sdk'
+  - task: NodeTool@0
+    displayName: Use Node.js 24
+    inputs:
+      versionSpec: 24.x
+
+  - task: UseDotNet@2
+    displayName: Use .NET 10 SDK
     inputs:
       packageType: sdk
-      version: 6.0.x
-      installationPath: $(Agent.ToolsDirectory)/dotnet
-      
-  - task: Bash@3
-    name: GetNextVersion
-    env:
-      STAGING_PATH: $(Build.ArtifactStagingDirectory)
-      LOCAL_PATH: $(Build.Repository.LocalPath)
-    inputs:
-      targetType: 'inline'
-      script: |
-        npm install
-        npx semantic-release -d
-        export SEMVER=$(cat semver.txt)
-        echo "##vso[task.setvariable variable=SEMVER;isOutput=true;]$SEMVER"
-        if [ "$SEMVER" != "" ]; then export semverDefined="true"; fi
-        echo "##vso[task.setvariable variable=semverDefined;isOutput=true;]$semverDefined"
+      version: 10.0.x
 
-  - task: DotNetCoreCLI@2
-    inputs:
-      command: 'build'
-      projects: 'src/Elders.FileStorage/*.csproj'
-
-  - task: DotNetCoreCLI@2
-    inputs:
-      command: 'build'
-      projects: 'src/Elders.FileStorage.Azure/*.csproj'
-
-- job: Artifact
-  dependsOn: ['Build']
-
-  variables:
-    SEMVER: $[dependencies.Build.outputs['GetNextVersion.SEMVER']]
-  condition: eq(dependencies.Build.outputs['GetNextVersion.semverDefined'], true)
-
-  steps:
-  - checkout: self
-    clean: true
-    persistCredentials: true
-    
- - task: UseDotNet@2
-    displayName: 'Use .NET 6 Core sdk'
+  - task: UseDotNet@2
+    displayName: Use .NET 11 SDK
     inputs:
       packageType: sdk
-      version: 6.0.x
-      installationPath: $(Agent.ToolsDirectory)/dotnet
+      version: 11.0.x
 
-  - task: DotNetCoreCLI@2
-    name: Pack
-    inputs:
-      command: 'pack'
-      packagesToPack: 'src/Elders.FileStorage/*.csproj'
-      versioningScheme: 'off'
-      buildProperties: 'PackageVersion=$(SEMVER)'
+  - pwsh: npm install
+    displayName: Install semantic-release
 
-  - task: DotNetCoreCLI@2
-    name: Pack
-    inputs:
-      command: 'pack'
-      packagesToPack: 'src/Elders.FileStorage.Azure/*.csproj'
-      versioningScheme: 'off'
-      buildProperties: 'PackageVersion=$(SEMVER)'
+  - pwsh: |
+      npx semantic-release --dry-run
+      $version = if (Test-Path semver.txt) { (Get-Content semver.txt -Raw).Trim() } else { '' }
+      Write-Host "Next version: '$version'"
+      Write-Host "##vso[task.setvariable variable=SEMVER]$version"
+    displayName: Compute next version
 
-  - task: Bash@3
-    name: Release
-    env:
-      STAGING_PATH: $(Build.ArtifactStagingDirectory)
-      LOCAL_PATH: $(Build.Repository.LocalPath)
-    inputs:
-      targetType: 'inline'
-      script: |
-        npm install
-        npx semantic-release --no-ci
+  - pwsh: |
+      Start-Process -FilePath npx.cmd -ArgumentList '--yes', '-p', 'azurite', 'azurite-blob', '--silent', '--skipApiVersionCheck', '--loose', '--location', '$(Agent.TempDirectory)/azurite' -WindowStyle Hidden
+      for ($i = 0; $i -lt 60; $i++) {
+        if ((Test-NetConnection 127.0.0.1 -Port 10000 -WarningAction SilentlyContinue).TcpTestSucceeded) { exit 0 }
+        Start-Sleep -Seconds 2
+      }
+      throw 'Azurite did not start on port 10000'
+    displayName: Start Azurite
+
+  - pwsh: dotnet test --solution src/FileStorage.sln -c $(buildConfiguration)
+    displayName: Build and test
+
+  - pwsh: dotnet pack src/FileStorage.sln -c $(buildConfiguration) -o $(Build.ArtifactStagingDirectory) -p:Version=$(SEMVER)
+    displayName: Pack
+    condition: and(succeeded(), ne(variables['SEMVER'], ''))
+
+  - pwsh: npx semantic-release
+    displayName: Release
+    condition: and(succeeded(), ne(variables['SEMVER'], ''))
 
   - task: NuGetCommand@2
-    name: Publish
+    displayName: Push to NuGet
+    condition: and(succeeded(), ne(variables['SEMVER'], ''))
     inputs:
-      command: 'push'
-      packagesToPush: '$(Build.ArtifactStagingDirectory)/*.nupkg'
-      nuGetFeedType: 'external'
-      publishFeedCredentials: 'CI-AzurePipelines'
+      command: push
+      packagesToPush: $(Build.ArtifactStagingDirectory)/*.nupkg
+      nuGetFeedType: external
+      publishFeedCredentials: CI-AzurePipelines
