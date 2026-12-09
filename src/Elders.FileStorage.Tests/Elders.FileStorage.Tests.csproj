@@ -15,6 +15,18 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="11.0.1" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <Compile Remove="AspNetCore/**" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\Elders.FileStorage\Elders.FileStorage.csproj" />
     <ProjectReference Include="..\Elders.FileStorage.Azure\Elders.FileStorage.Azure.csproj" />

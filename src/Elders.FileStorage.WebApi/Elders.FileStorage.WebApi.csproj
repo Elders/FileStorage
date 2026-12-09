@@ -4,14 +4,22 @@
     <TargetFrameworks>netstandard2.0;net10.0;net11.0</TargetFrameworks>
     <PackageId>FileStorage.WebApi</PackageId>
     <Title>FileStorage Web API</Title>
-    <Description>FileStorage multipart upload providers for ASP.NET Web API</Description>
-    <PackageTags>file storage webapi multipart upload</PackageTags>
+    <Description>FileStorage upload and download helpers for ASP.NET Core (minimal APIs, controllers) and ASP.NET Web API</Description>
+    <PackageTags>file storage aspnetcore minimal-api webapi multipart upload</PackageTags>
     <AssemblyName>Elders.FileStorage.WebApi</AssemblyName>
     <RootNamespace>FileStorage</RootNamespace>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNet.WebApi.Client" Version="6.0.0" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' != 'netstandard2.0'">
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+    <Compile Remove="AspNetCore/**" />
   </ItemGroup>
 
   <ItemGroup>
