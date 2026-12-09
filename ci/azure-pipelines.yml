@@ -1,77 +1,90 @@
+variables:
+  - group: elders-nuget
+
 trigger:
   branches:
-    include:
-      - master
-      - beta
-      - preview
+    include: [master,beta,preview]
   paths:
-    exclude:
-      - CHANGELOG.md
+    exclude: [CHANGELOG.md]
 
-pool:
-  vmImage: windows-latest
+pr: none
 
-variables:
-  buildConfiguration: Release
+stages:
+- stage: TestStage
+  displayName: 'Test stage'
+  pool:
+    vmImage: windows-latest
+  jobs:
+  - job: run_tests
 
-steps:
-  - checkout: self
-    clean: true
-    persistCredentials: true
-    fetchDepth: 0
+    steps:
+    - checkout: self
+      clean: true
 
-  - task: NodeTool@0
-    displayName: Use Node.js 24
-    inputs:
-      versionSpec: 24.x
+    - task: UseDotNet@2
+      displayName: 'Use .NET 10 SDK'
+      inputs:
+        packageType: sdk
+        version: 10.x
 
-  - task: UseDotNet@2
-    displayName: Use .NET 10 SDK
-    inputs:
-      packageType: sdk
-      version: 10.0.x
+    - task: UseDotNet@2
+      displayName: 'Use .NET 11 SDK'
+      inputs:
+        packageType: sdk
+        version: 11.x
 
-  - task: UseDotNet@2
-    displayName: Use .NET 11 SDK
-    inputs:
-      packageType: sdk
-      version: 11.0.x
+    - pwsh: |
+        Start-Process -FilePath npx.cmd -ArgumentList '--yes', '-p', 'azurite', 'azurite-blob', '--silent', '--skipApiVersionCheck', '--loose', '--location', '$(Agent.TempDirectory)/azurite' -WindowStyle Hidden
+        for ($i = 0; $i -lt 60; $i++) {
+          if ((Test-NetConnection 127.0.0.1 -Port 10000 -WarningAction SilentlyContinue).TcpTestSucceeded) { exit 0 }
+          Start-Sleep -Seconds 2
+        }
+        throw 'Azurite did not start on port 10000'
+      displayName: 'Start Azurite'
 
-  - pwsh: npm install
-    displayName: Install semantic-release
+    - pwsh: dotnet test --solution src/FileStorage.sln -c Release
+      displayName: 'Run tests'
 
-  - pwsh: |
-      npx semantic-release --dry-run
-      $version = if (Test-Path semver.txt) { (Get-Content semver.txt -Raw).Trim() } else { '' }
-      Write-Host "Next version: '$version'"
-      Write-Host "##vso[task.setvariable variable=SEMVER]$version"
-    displayName: Compute next version
+- stage: DeployStage
+  displayName: 'Deploy stage'
+  dependsOn: TestStage
+  pool:
+    vmImage: ubuntu-latest
+  jobs:
+  - job: build_pack_publish
 
-  - pwsh: |
-      Start-Process -FilePath npx.cmd -ArgumentList '--yes', '-p', 'azurite', 'azurite-blob', '--silent', '--skipApiVersionCheck', '--loose', '--location', '$(Agent.TempDirectory)/azurite' -WindowStyle Hidden
-      for ($i = 0; $i -lt 60; $i++) {
-        if ((Test-NetConnection 127.0.0.1 -Port 10000 -WarningAction SilentlyContinue).TcpTestSucceeded) { exit 0 }
-        Start-Sleep -Seconds 2
-      }
-      throw 'Azurite did not start on port 10000'
-    displayName: Start Azurite
+    steps:
+    - checkout: self
+      clean: true
+      persistCredentials: true
 
-  - pwsh: dotnet test --solution src/FileStorage.sln -c $(buildConfiguration)
-    displayName: Build and test
+    - task: UseDotNet@2
+      displayName: 'Use .NET SDK'
+      inputs:
+        packageType: sdk
+        version: 11.x
 
-  - pwsh: dotnet pack src/FileStorage.sln -c $(buildConfiguration) -o $(Build.ArtifactStagingDirectory) -p:Version=$(SEMVER)
-    displayName: Pack
-    condition: and(succeeded(), ne(variables['SEMVER'], ''))
+    - task: Bash@3
+      name: release
+      displayName: semantic release + pack
+      env:
+        STAGING_PATH: $(Build.StagingDirectory)
+      inputs:
+        targetType: 'inline'
+        script: |
+          git fetch --tags --force origin
+          time curl -fL https://github.com/Elders/blob/releases/download/SemRel-01/node_modules.tar.gz | tar mx -I pigz
+          time npx semantic-release --no-ci
+          # few commands for debugging purposes
+          ls -l $STAGING_PATH/*.nupkg
+          echo dotnet msbuild `dotnet msbuild --version`
+          echo dotnet nuget `dotnet nuget --version`
+          echo dotnet `dotnet --version`
 
-  - pwsh: npx semantic-release
-    displayName: Release
-    condition: and(succeeded(), ne(variables['SEMVER'], ''))
-
-  - task: NuGetCommand@2
-    displayName: Push to NuGet
-    condition: and(succeeded(), ne(variables['SEMVER'], ''))
-    inputs:
-      command: push
-      packagesToPush: $(Build.ArtifactStagingDirectory)/*.nupkg
-      nuGetFeedType: external
-      publishFeedCredentials: CI-AzurePipelines
+    - task: Bash@3
+      name: publish
+      displayName: nuget push to nuget.org
+      condition: and(eq(variables['newVer'], 'yes'), succeeded())
+      inputs:
+        targetType: 'inline'
+        script: 'dotnet nuget push $(Build.StagingDirectory)/*.nupkg --api-key $(NUGET_KEY) --source https://api.nuget.org/v3/index.json --skip-duplicate'

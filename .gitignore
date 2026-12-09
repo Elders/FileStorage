@@ -243,7 +243,6 @@ $RECYCLE.BIN/
 **/.*/
 
 # semantic-release
-semver.txt
 
 # Leftovers from pre-2.0 projects
 src/FileStorage/
