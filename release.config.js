@@ -14,7 +14,7 @@ module.exports={
         prepareCmd: `
             set -e
             VER=\${nextRelease.version}
-            echo "##vso[build.updatebuildnumber]\${nextRelease.version}"
+            ##vso[build.updatebuildnumber]\${nextRelease.version}
             dotnet pack src/FileStorage.sln -o "$STAGING_PATH" -p:Configuration=Release -p:Version=$VER
         `,
         successCmd: `
