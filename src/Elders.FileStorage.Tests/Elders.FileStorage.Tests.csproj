@@ -18,6 +18,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Elders.FileStorage\Elders.FileStorage.csproj" />
     <ProjectReference Include="..\Elders.FileStorage.Azure\Elders.FileStorage.Azure.csproj" />
+    <ProjectReference Include="..\Elders.FileStorage.FileSystem\Elders.FileStorage.FileSystem.csproj" />
     <ProjectReference Include="..\Elders.FileStorage.WebApi\Elders.FileStorage.WebApi.csproj" />
   </ItemGroup>
 
