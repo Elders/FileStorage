@@ -1,132 +1,179 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
-using FileStorage.Extensions;
-using Microsoft.WindowsAzure.Storage.Blob;
+using Azure;
+using Azure.Storage.Blobs;
+using Azure.Storage.Blobs.Models;
+using Azure.Storage.Blobs.Specialized;
+using Azure.Storage.Sas;
 
 namespace FileStorage.Azure
 {
     public class AzureFileStorageRepository : IFileStorageRepository
     {
-        private readonly CloudBlobContainer container;
-        private readonly AzureStorageSettings settings;
-        private readonly IFileGenerator generator;
+        static readonly Regex MetadataKey = new Regex("^[A-Za-z_][A-Za-z0-9_]*$");
 
-        public AzureFileStorageRepository(AzureStorageSettings settings, IFileGenerator generator)
+        readonly AzureStorageOptions options;
+        readonly IFileGenerator generator;
+        readonly AzureCacheControlExpiration cacheControl;
+
+        public AzureFileStorageRepository(AzureStorageOptions options, IFileGenerator generator)
         {
-            if (settings is null) throw new ArgumentNullException(nameof(settings));
+            if (options is null) throw new ArgumentNullException(nameof(options));
             if (generator is null) throw new ArgumentNullException(nameof(generator));
 
-            this.container = settings.Container;
-            this.settings = settings;
+            options.Validate();
+
+            this.options = options;
             this.generator = generator;
+            cacheControl = new AzureCacheControlExpiration(options.CacheControlExpiration);
+            Container = AzureBlobClientFactory.CreateContainerClient(options);
         }
 
-        public async Task<IFile> DownloadAsync(string fileName, string format = "original")
+        internal BlobContainerClient Container { get; }
+
+        public Task EnsureContainerExistsAsync(CancellationToken cancellationToken = default)
+        {
+            return RunAsync(token => Container.CreateIfNotExistsAsync(cancellationToken: token), cancellationToken);
+        }
+
+        public Task UploadAsync(string fileName, byte[] data, IEnumerable<FileMeta> metaInfo, string format = "original", CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
+            if (data is null) throw new ArgumentNullException(nameof(data));
+            if (metaInfo is null) throw new ArgumentNullException(nameof(metaInfo));
 
-            var key = GetKey(fileName, format);
-            var blockBlob = container.GetBlockBlobReference(key);
-
-            using (var memoryStream = new MemoryStream())
+            var blob = Container.GetBlobClient(GetKey(fileName, format));
+            var uploadOptions = new BlobUploadOptions
             {
-                await blockBlob.DownloadToStreamAsync(memoryStream).ConfigureAwait(false);
-                memoryStream.Position = 0;
+                HttpHeaders = CreateHeaders(data),
+                Metadata = ToMetadata(metaInfo)
+            };
 
-                return new LocalFile(memoryStream.ToByteArray(), fileName);
-            }
+            return RunAsync(token => blob.UploadAsync(BinaryData.FromBytes(data), uploadOptions, token), cancellationToken);
         }
 
-        public Task<bool> FileExistsAsync(string fileName, string format = "original")
+        public Task<IFile> DownloadAsync(string fileName, string format = "original", CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
 
-            var key = GetKey(fileName, format);
-            var blockBlob = container.GetBlockBlobReference(key);
-            return blockBlob.ExistsAsync();
-        }
+            var blob = Container.GetBlobClient(GetKey(fileName, format));
 
-        public Task<string> GetFileUriAsync(string fileName, string format = "original")
-        {
-            if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
-
-            var key = GetKey(fileName, format);
-            var blockBlob = container.GetBlockBlobReference(key);
-            var sharedAccessSignature = GetSasContainerToken();
-
-            if (settings.Cdn.Enabled)
-                return Task.FromResult(settings.Cdn.Url + blockBlob.Uri.AbsolutePath + sharedAccessSignature);
-
-            return Task.FromResult(blockBlob.Uri + sharedAccessSignature);
-        }
-
-        public Task UploadAsync(string fileName, byte[] data, IEnumerable<FileMeta> metaInfo, string format = "original")
-        {
-            if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
-            if (ReferenceEquals(data, null) == true) throw new ArgumentNullException(nameof(data));
-            if (ReferenceEquals(metaInfo, null) == true) throw new ArgumentNullException(nameof(metaInfo));
-
-            var key = GetKey(fileName, format);
-            var blockBlob = container.GetBlockBlobReference(key);
-
-            foreach (var meta in metaInfo)
+            return RunAsync<IFile>(async token =>
             {
-                //  https://github.com/Azure/azure-sdk-for-net/issues/178
-                //  Important to note that using ascii encoding will replace all non-ascii characters with '?'(63)
-                string encodedKey = Encoding.ASCII.GetString(Encoding.ASCII.GetBytes(meta.Key));
-                string encodedValue = Encoding.ASCII.GetString(Encoding.ASCII.GetBytes(meta.Value));
+                try
+                {
+                    var result = await blob.DownloadContentAsync(token).ConfigureAwait(false);
+                    return new LocalFile(result.Value.Content.ToArray(), fileName);
+                }
+                catch (RequestFailedException ex) when (ex.ErrorCode == BlobErrorCode.BlobNotFound)
+                {
+                    return null;
+                }
+            }, cancellationToken);
+        }
 
-                blockBlob.Metadata.Add(encodedKey, encodedValue);
+        public Task<bool> FileExistsAsync(string fileName, string format = "original", CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
+
+            var blob = Container.GetBlobClient(GetKey(fileName, format));
+
+            return RunAsync(async token => (await blob.ExistsAsync(token).ConfigureAwait(false)).Value, cancellationToken);
+        }
+
+        public Task<string> GetFileUriAsync(string fileName, string format = "original", CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
+
+            var blob = Container.GetBlobClient(GetKey(fileName, format));
+            var uri = blob.Uri;
+
+            if (options.UrlTtlInSeconds > 0)
+            {
+                if (blob.CanGenerateSasUri == false)
+                    throw new InvalidOperationException("Generating links with an expiry requires a connection string with an account key.");
+
+                uri = blob.GenerateSasUri(BlobSasPermissions.Read, DateTimeOffset.UtcNow.AddSeconds(options.UrlTtlInSeconds));
             }
 
-            blockBlob.Properties.ContentType = data.GetMimeType();
-            blockBlob.Properties.CacheControl = settings.CacheControlExpiration.CacheControlHeader;
+            if (string.IsNullOrWhiteSpace(options.CdnUrl))
+                return Task.FromResult(uri.AbsoluteUri);
 
-            return blockBlob.UploadFromByteArrayAsync(data, 0, data.Length);
+            return Task.FromResult(options.CdnUrl.TrimEnd('/') + uri.AbsolutePath + uri.Query);
         }
 
         public Stream GetStream(string fileName, IEnumerable<FileMeta> metaInfo, string format = "original")
         {
             if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
-            if (ReferenceEquals(metaInfo, null) == true) throw new ArgumentNullException(nameof(metaInfo));
-            var blockBlob = container.GetBlockBlobReference(format + "/" + fileName);
+            if (metaInfo is null) throw new ArgumentNullException(nameof(metaInfo));
 
-            return new AzureFileStorageStream(blockBlob, metaInfo);
+            var blob = Container.GetBlockBlobClient(GetKey(fileName, format));
+            return new AzureFileStorageStream(blob, ToMetadata(metaInfo), CreateHeaders, options.OperationTimeout);
         }
 
-        public Task DeleteAsync(string fileName)
+        public Task DeleteAsync(string fileName, CancellationToken cancellationToken = default)
         {
-            List<Task> deleteTasks = new List<Task>();
-            foreach (var format in generator.Formats)
+            if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
+
+            var blobs = generator.Formats.Select(format => Container.GetBlobClient(GetKey(fileName, format.Name))).ToList();
+
+            return RunAsync(token => Task.WhenAll(blobs.Select(blob => blob.DeleteIfExistsAsync(cancellationToken: token))), cancellationToken);
+        }
+
+        internal BlobHttpHeaders CreateHeaders(byte[] data)
+        {
+            return new BlobHttpHeaders { ContentType = data.GetMimeType(), CacheControl = cacheControl.CacheControlHeader };
+        }
+
+        internal static IDictionary<string, string> ToMetadata(IEnumerable<FileMeta> metaInfo)
+        {
+            var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var meta in metaInfo)
             {
-                var key = GetKey(fileName, format.Name);
-                var blockBlob = container.GetBlockBlobReference(key);
-                Task deleteTask = blockBlob.DeleteIfExistsAsync();
-                deleteTasks.Add(deleteTask);
+                var key = ToAscii(meta.Key);
+                if (MetadataKey.IsMatch(key))
+                    metadata[key] = ToAscii(meta.Value);
             }
-
-            return Task.WhenAll(deleteTasks.ToArray());
+            return metadata;
         }
 
-        string GetSasContainerToken()
+        internal async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken)
         {
-            if (settings.UrlExpiration.IsEnabled == false)
-                return string.Empty;
+            if (options.OperationTimeout.HasValue == false)
+                return await operation(cancellationToken).ConfigureAwait(false);
 
-            var sasConstraints = new SharedAccessBlobPolicy
+            using (var timeout = new CancellationTokenSource(options.OperationTimeout.Value))
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token))
             {
-                SharedAccessExpiryTime = settings.UrlExpiration.InDateTime,
-                Permissions = SharedAccessBlobPermissions.Read
-            };
-
-            var sasContainerToken = container.GetSharedAccessSignature(sasConstraints);
-            return sasContainerToken;
+                try
+                {
+                    return await operation(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException ex) when (timeout.IsCancellationRequested && cancellationToken.IsCancellationRequested == false)
+                {
+                    throw new TimeoutException($"The storage call did not complete within {options.OperationTimeout.Value}.", ex);
+                }
+            }
         }
 
-        string GetKey(string fileName, string format)
+        static string ToAscii(string value)
+        {
+            var ascii = Encoding.ASCII.GetString(Encoding.ASCII.GetBytes(value ?? string.Empty)).ToCharArray();
+            for (var i = 0; i < ascii.Length; i++)
+            {
+                if (char.IsControl(ascii[i]))
+                    ascii[i] = '?';
+            }
+            return new string(ascii);
+        }
+
+        static string GetKey(string fileName, string format)
         {
             return format + "/" + fileName;
         }

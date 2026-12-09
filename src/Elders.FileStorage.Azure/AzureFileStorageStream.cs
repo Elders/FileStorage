@@ -1,150 +1,146 @@
-﻿using Microsoft.WindowsAzure.Storage.Blob;
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
 using System.Threading;
-using System.Threading.Tasks;
+using Azure.Storage.Blobs.Models;
+using Azure.Storage.Blobs.Specialized;
 
 namespace FileStorage.Azure
 {
+    /// <summary>Write-only stream that uploads in blocks and commits the blob on dispose.</summary>
     public class AzureFileStorageStream : Stream
     {
-        long index = 0;
-        long lenght = 0;
-        int blockSize = 0;
-        List<string> blockDataList;
-        CloudBlockBlob blockBlob;
-        MemoryStream s;
+        const int BlockSize = 4_000_000;
+        const int MimeSampleSize = 100;
 
-        public AzureFileStorageStream(CloudBlockBlob blockBlob, IEnumerable<FileMeta> metaInfo)
+        readonly BlockBlobClient blob;
+        readonly IDictionary<string, string> metadata;
+        readonly Func<byte[], BlobHttpHeaders> createHeaders;
+        readonly TimeSpan? operationTimeout;
+        readonly List<string> blockIds = new List<string>();
+
+        MemoryStream buffer = new MemoryStream();
+        BlobHttpHeaders headers;
+        long staged;
+        bool failed;
+        bool disposed;
+
+        internal AzureFileStorageStream(BlockBlobClient blob, IDictionary<string, string> metadata, Func<byte[], BlobHttpHeaders> createHeaders, TimeSpan? operationTimeout)
         {
-            this.blockDataList = new List<string>();
-            this.s = new MemoryStream();
-            this.blockBlob = blockBlob;
-            this.blockSize = 4000 * 1000;
-            foreach (var meta in metaInfo)
-            {
-                //  https://github.com/Azure/azure-sdk-for-net/issues/178
-                //  Important to note that using ascii encoding will replace all non-ascii characters with '?'(63)
-                string encodedKey = Encoding.ASCII.GetString(Encoding.ASCII.GetBytes(meta.Key));
-                string encodedValue = Encoding.ASCII.GetString(Encoding.ASCII.GetBytes(meta.Value));
-
-                blockBlob.Metadata.Add(encodedKey, encodedValue);
-            }
+            this.blob = blob;
+            this.metadata = metadata;
+            this.createHeaders = createHeaders;
+            this.operationTimeout = operationTimeout;
         }
 
-        public override bool CanRead { get => false; }
+        public override bool CanRead => false;
 
-        public override bool CanSeek { get => false; }
+        public override bool CanSeek => false;
 
-        public override bool CanWrite { get => true; }
+        public override bool CanWrite => disposed == false;
 
-        public override long Length { get { return lenght; } }
+        public override long Length => staged + buffer.Length;
 
-        public override long Position { get; set; }
-
-        public override void Flush()
+        public override long Position
         {
-            if (s.Length > 0)
-            {
-                if (string.IsNullOrEmpty(blockBlob.Properties.ContentType))
-                {
-                    using (var mimeBytes = new MemoryStream())
-                    {
-                        var prev = s.Position;
-                        s.Position = 0;
-                        s.CopyTo(mimeBytes, 100);
-                        mimeBytes.Position = 0;
-                        blockBlob.Properties.ContentType = mimeBytes.ToArray().GetMimeType();
-                        s.Position = prev;
-                    }
-                }
-
-                var blockId = Convert.ToBase64String(BitConverter.GetBytes(index));
-                blockDataList.Add(blockId);
-                s.Position = 0;
-                blockBlob.PutBlockAsync(blockId, s, null).Wait();
-                index = s.Length + index;
-                lenght += s.Length;
-                s = new MemoryStream();
-            }
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) { throw new NotImplementedException(); }
-
-        public override long Seek(long offset, SeekOrigin origin) { throw new NotImplementedException(); }
-
-        public override void SetLength(long value)
-        {
-            lenght = value;
-        }
-        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-        {
-            using (var uploadStream = new MemoryStream(buffer, offset, count))
-            {
-                uploadStream.Position = 0;
-                while (uploadStream.Position < uploadStream.Length)
-                {
-                    var chunk = new byte[this.blockSize - s.Position];
-                    var readBytes = await uploadStream.ReadAsync(chunk, 0, chunk.Length, cancellationToken).ConfigureAwait(false);
-                    await s.WriteAsync(chunk, 0, readBytes, cancellationToken).ConfigureAwait(false);
-
-                    if (s.Position >= this.blockSize)
-                        await FlushAsync().ConfigureAwait(false);
-                }
-            }
+            get => Length;
+            set => throw new NotSupportedException();
         }
 
         public override void Write(byte[] buffer, int offset, int count)
         {
-            using (var uploadStream = new MemoryStream(buffer, offset, count))
+            while (count > 0)
             {
-                uploadStream.Position = 0;
-                while (uploadStream.Position < uploadStream.Length)
-                {
-                    var chunk = new byte[this.blockSize - s.Position];
-                    var readBytes = uploadStream.Read(chunk, 0, chunk.Length);
-                    s.Write(chunk, 0, readBytes);
+                var chunk = (int)Math.Min(count, BlockSize - this.buffer.Length);
+                this.buffer.Write(buffer, offset, chunk);
+                offset += chunk;
+                count -= chunk;
 
-                    if (s.Position >= this.blockSize)
-                        Flush();
-                }
+                if (this.buffer.Length >= BlockSize)
+                    StageBuffer();
             }
         }
 
-        protected override void Dispose(bool disposing)
+        public override void Flush()
         {
-            Flush();
-            blockBlob.PutBlockListAsync(blockDataList).Wait();
-            s.Dispose();
-            base.Dispose(disposing);
+            StageBuffer();
         }
 
-        public override async Task FlushAsync(CancellationToken cancellationToken)
-        {
-            if (s.Length > 0)
-            {
-                if (string.IsNullOrEmpty(blockBlob.Properties.ContentType))
-                {
-                    using (var mimeBytes = new MemoryStream())
-                    {
-                        var prev = s.Position;
-                        s.Position = 0;
-                        s.CopyTo(mimeBytes, 100);
-                        mimeBytes.Position = 0;
-                        blockBlob.Properties.ContentType = mimeBytes.ToArray().GetMimeType();
-                        s.Position = prev;
-                    }
-                }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
-                var blockId = Convert.ToBase64String(BitConverter.GetBytes(index));
-                blockDataList.Add(blockId);
-                s.Position = 0;
-                await blockBlob.PutBlockAsync(blockId, s, null).ConfigureAwait(false);
-                index = s.Length + index;
-                lenght += s.Length;
-                s = new MemoryStream();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposed)
+                return;
+            disposed = true;
+
+            try
+            {
+                if (disposing && failed == false)
+                {
+                    StageBuffer();
+                    var commitOptions = new CommitBlockListOptions { HttpHeaders = headers ?? createHeaders(new byte[0]), Metadata = metadata };
+                    Run(token => blob.CommitBlockList(blockIds, commitOptions, token));
+                }
+            }
+            finally
+            {
+                buffer.Dispose();
+                base.Dispose(disposing);
+            }
+        }
+
+        void StageBuffer()
+        {
+            if (buffer.Length == 0)
+                return;
+
+            if (headers is null)
+            {
+                var sample = new byte[Math.Min(MimeSampleSize, buffer.Length)];
+                Array.Copy(buffer.GetBuffer(), sample, sample.Length);
+                headers = createHeaders(sample);
+            }
+
+            var blockId = Convert.ToBase64String(BitConverter.GetBytes(staged));
+            buffer.Position = 0;
+            try
+            {
+                Run(token => blob.StageBlock(blockId, buffer, cancellationToken: token));
+            }
+            catch
+            {
+                failed = true;
+                throw;
+            }
+
+            blockIds.Add(blockId);
+            staged += buffer.Length;
+            buffer = new MemoryStream();
+        }
+
+        void Run(Action<CancellationToken> operation)
+        {
+            if (operationTimeout.HasValue == false)
+            {
+                operation(CancellationToken.None);
+                return;
+            }
+
+            using (var timeout = new CancellationTokenSource(operationTimeout.Value))
+            {
+                try
+                {
+                    operation(timeout.Token);
+                }
+                catch (OperationCanceledException ex) when (timeout.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"The storage call did not complete within {operationTimeout.Value}.", ex);
+                }
             }
         }
     }
