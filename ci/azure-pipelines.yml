@@ -42,6 +42,21 @@ stages:
         throw 'Azurite did not start on port 10000'
       displayName: 'Start Azurite'
 
+    - task: UsePythonVersion@0
+      displayName: 'Use Python 3'
+      inputs:
+        versionSpec: 3.x
+
+    - pwsh: |
+        python -m pip install --quiet "moto[server]"
+        Start-Process -FilePath python -ArgumentList '-m', 'moto.server', '-H', '127.0.0.1', '-p', '5000' -WindowStyle Hidden
+        for ($i = 0; $i -lt 60; $i++) {
+          if ((Test-NetConnection 127.0.0.1 -Port 5000 -WarningAction SilentlyContinue).TcpTestSucceeded) { exit 0 }
+          Start-Sleep -Seconds 2
+        }
+        throw 'The S3 emulator did not start on port 5000'
+      displayName: 'Start S3 emulator'
+
     - pwsh: dotnet test --solution src/FileStorage.sln -c Release
       displayName: 'Run tests'
 

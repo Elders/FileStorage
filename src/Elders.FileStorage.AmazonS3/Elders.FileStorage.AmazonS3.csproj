@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net10.0;net11.0</TargetFrameworks>
+    <PackageId>FileStorage.AmazonS3</PackageId>
+    <Title>FileStorage Amazon S3</Title>
+    <Description>FileStorage for Amazon S3 and S3-compatible storage</Description>
+    <PackageTags>file storage amazon aws s3 cloudfront</PackageTags>
+    <AssemblyName>Elders.FileStorage.AmazonS3</AssemblyName>
+    <RootNamespace>FileStorage.AmazonS3</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" Version="4.1.4.1" />
+    <PackageReference Include="AWSSDK.Extensions.CloudFront.Signers" Version="4.1.0.4" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="11.0.1" />
+  </ItemGroup>
+
+  <!-- AWSSDK.Core 4.1.2 declares System.IO.Hashing for net8.0 and net10.0 but not for net11.0, where the runtime does not include it. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <PackageReference Include="System.IO.Hashing" Version="11.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Elders.FileStorage\Elders.FileStorage.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Elders.FileStorage.Tests" />
+  </ItemGroup>
+
+</Project>
