@@ -29,6 +29,20 @@ namespace FileStorage.Tests.AmazonS3
             return bytes;
         }
 
+        [Theory]
+        [InlineData("us-east-1")]
+        [InlineData("eu-west-1")]
+        [InlineData("eu-central-1")]
+        public async Task Ensure_bucket_exists_can_be_called_again(string region)
+        {
+            var repository = await s3.CreateRepositoryAsync(o => o.Region = region);
+
+            await repository.EnsureBucketExistsAsync(Ct);
+
+            await repository.UploadAsync("a.txt", new byte[] { 1 }, NoMeta, cancellationToken: Ct);
+            Assert.True(await repository.FileExistsAsync("a.txt", cancellationToken: Ct));
+        }
+
         [Fact]
         public async Task Upload_then_download_returns_identical_bytes_and_pdf_content_type()
         {

@@ -44,14 +44,19 @@ namespace FileStorage.AmazonS3
         /// <summary>Creates the bucket when it does not exist.</summary>
         public Task EnsureBucketExistsAsync(CancellationToken cancellationToken = default)
         {
+            var request = new PutBucketRequest { BucketName = options.BucketName };
+            if (string.IsNullOrWhiteSpace(options.Region) == false && options.Region != "us-east-1")
+                request.PutBucketConfiguration = new PutBucketConfiguration { LocationConstraint = new BucketLocationConstraint(options.Region) };
+
             return RunAsync<bool>(async token =>
             {
                 try
                 {
-                    await Client.PutBucketAsync(new PutBucketRequest { BucketName = options.BucketName, UseClientRegion = true }, token).ConfigureAwait(false);
+                    await Client.PutBucketAsync(request, token).ConfigureAwait(false);
                 }
-                catch (AmazonS3Exception ex) when (ex.ErrorCode == "BucketAlreadyOwnedByYou")
+                catch (BucketAlreadyOwnedByYouException)
                 {
+                    // Outside us-east-1, S3 rejects creating a bucket you already own.
                 }
                 return true;
             }, cancellationToken);
