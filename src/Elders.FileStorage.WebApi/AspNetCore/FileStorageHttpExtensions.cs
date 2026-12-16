@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Mime;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -89,7 +90,7 @@ namespace FileStorage.AspNetCore
         static string GetBoundary(string contentType)
         {
             if (MediaTypeHeaderValue.TryParse(contentType, out var mediaType) == false
-                || string.Equals(mediaType.MediaType.Value, "multipart/form-data", StringComparison.OrdinalIgnoreCase) == false)
+                || string.Equals(mediaType.MediaType.Value, MediaTypeNames.Multipart.FormData, StringComparison.OrdinalIgnoreCase) == false)
                 throw new InvalidDataException("The request is not multipart/form-data.");
 
             var boundary = HeaderUtilities.RemoveQuotes(mediaType.Boundary).Value;

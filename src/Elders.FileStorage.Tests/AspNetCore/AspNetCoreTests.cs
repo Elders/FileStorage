@@ -196,6 +196,43 @@ namespace FileStorage.Tests.AspNetCore
             Assert.False(await repository.FileExistsAsync(storedName, cancellationToken: Ct));
         }
 
+        [Fact]
+        public async Task Failed_cleanup_does_not_hide_the_upload_error()
+        {
+            var repository = new FailingDeleteRepository(new InMemoryFileStorageRepository(new InMemoryFileStorageSettings().UseFileGenerator(new FileGenerator())));
+            var context = new DefaultHttpContext();
+            var content = Form(("file", "a.pdf", Pdf));
+            context.Request.ContentType = content.Headers.ContentType.ToString();
+            var body = await content.ReadAsByteArrayAsync(Ct);
+            context.Request.Body = new FailingAfterStream(body, failAfter: body.Length - 10);
+
+            var ex = await Assert.ThrowsAsync<IOException>(() => context.Request.SaveFilesAsync(repository, cancellationToken: Ct));
+
+            Assert.Equal("client disconnected", ex.Message);
+            Assert.True(repository.DeleteCalled);
+        }
+
+        sealed class FailingDeleteRepository : IFileStorageRepository
+        {
+            readonly IFileStorageRepository inner;
+
+            public FailingDeleteRepository(IFileStorageRepository inner) => this.inner = inner;
+
+            public bool DeleteCalled { get; private set; }
+
+            public Task UploadAsync(string fileName, byte[] data, IEnumerable<FileMeta> metaInfo, string format = "original", System.Threading.CancellationToken cancellationToken = default) => inner.UploadAsync(fileName, data, metaInfo, format, cancellationToken);
+            public Task<IFile> DownloadAsync(string fileName, string format = "original", System.Threading.CancellationToken cancellationToken = default) => inner.DownloadAsync(fileName, format, cancellationToken);
+            public Task<string> GetFileUriAsync(string fileName, string format = "original", System.Threading.CancellationToken cancellationToken = default) => inner.GetFileUriAsync(fileName, format, cancellationToken);
+            public Task<bool> FileExistsAsync(string fileName, string format = "original", System.Threading.CancellationToken cancellationToken = default) => inner.FileExistsAsync(fileName, format, cancellationToken);
+            public Stream GetStream(string fileName, IEnumerable<FileMeta> metaInfo, string format = "original") => inner.GetStream(fileName, metaInfo, format);
+
+            public Task DeleteAsync(string fileName, System.Threading.CancellationToken cancellationToken = default)
+            {
+                DeleteCalled = true;
+                throw new InvalidOperationException("storage unavailable");
+            }
+        }
+
         public sealed class StoredFileDto
         {
             public string FileName { get; set; }

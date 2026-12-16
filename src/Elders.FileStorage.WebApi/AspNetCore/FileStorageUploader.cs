@@ -54,19 +54,25 @@ namespace FileStorage.AspNetCore
             }
             catch
             {
-                try
-                {
-                    target.Dispose();
-                    await repository.DeleteAsync(fileName, CancellationToken.None).ConfigureAwait(false);
-                }
-                catch (Exception)
-                {
-                }
+                await DiscardAsync(target, fileName, repository).ConfigureAwait(false);
                 throw;
             }
 
             target.Dispose();
             return new StoredFile(fileName, sourceName, fieldName, sample.GetMimeType(), length);
+        }
+
+        static async Task DiscardAsync(Stream target, string fileName, IFileStorageRepository repository)
+        {
+            try
+            {
+                target.Dispose();
+                await repository.DeleteAsync(fileName, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The upload error is rethrown by the caller; a cleanup error must not replace it.
+            }
         }
 
         static async Task<(byte[] Sample, long Length)> CopyAsync(Stream source, Stream target, CancellationToken cancellationToken)

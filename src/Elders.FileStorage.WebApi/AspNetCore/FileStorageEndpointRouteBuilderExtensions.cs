@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Net.Mime;
 using System.Threading;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -28,7 +29,7 @@ namespace FileStorage.AspNetCore
                         return Results.Problem(ex.Message, statusCode: StatusCodes.Status415UnsupportedMediaType);
                     }
                 })
-                .Accepts<IFormFileCollection>("multipart/form-data")
+                .Accepts<IFormFileCollection>(MediaTypeNames.Multipart.FormData)
                 .Produces<IReadOnlyList<StoredFile>>()
                 .ProducesProblem(StatusCodes.Status415UnsupportedMediaType);
         }
@@ -44,7 +45,7 @@ namespace FileStorage.AspNetCore
                     redirect
                         ? FileStorageResults.RedirectAsync(repository, fileName, format, cancellationToken)
                         : FileStorageResults.DownloadAsync(repository, fileName, format, cancellationToken: cancellationToken))
-                .Produces(StatusCodes.Status200OK, contentType: "application/octet-stream")
+                .Produces(StatusCodes.Status200OK, contentType: MediaTypeNames.Application.Octet)
                 .Produces(StatusCodes.Status404NotFound);
         }
     }
