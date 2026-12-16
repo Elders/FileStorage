@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -9,7 +10,7 @@ namespace FileStorage.InMemoryFileStorage
 {
     public class InMemoryFileStorageRepository : IFileStorageRepository
     {
-        readonly Dictionary<string, InMemoryFile> storage = new Dictionary<string, InMemoryFile>();
+        readonly ConcurrentDictionary<string, InMemoryFile> storage = new ConcurrentDictionary<string, InMemoryFile>();
         readonly InMemoryFileStorageSettings storageSettings;
 
         public InMemoryFileStorageRepository(InMemoryFileStorageSettings storageSettings)
@@ -50,7 +51,10 @@ namespace FileStorage.InMemoryFileStorage
 
         public Stream GetStream(string fileName, IEnumerable<FileMeta> metaInfo, string format = "original")
         {
-            throw new NotImplementedException();
+            if (string.IsNullOrWhiteSpace(fileName)) throw new ArgumentNullException(nameof(fileName));
+            if (metaInfo is null) throw new ArgumentNullException(nameof(metaInfo));
+
+            return new InMemoryUploadStream(data => UploadAsync(fileName, data, metaInfo, format));
         }
 
         public Task UploadAsync(string fileName, byte[] data, IEnumerable<FileMeta> metaInfo, string format = "original", CancellationToken cancellationToken = default)
@@ -71,10 +75,7 @@ namespace FileStorage.InMemoryFileStorage
 
             var file = new InMemoryFile(data, metaDictionary, contentType);
 
-            if (storage.ContainsKey(key))
-                storage[key] = file;
-            else
-                storage.Add(key, file);
+            storage[key] = file;
 
             return Task.CompletedTask;
         }
@@ -85,8 +86,7 @@ namespace FileStorage.InMemoryFileStorage
             {
                 var key = GetKey(fileName, format.Name);
 
-                if (storage.ContainsKey(key))
-                    storage.Remove(key);
+                storage.TryRemove(key, out _);
             }
 
             return Task.CompletedTask;
@@ -97,6 +97,24 @@ namespace FileStorage.InMemoryFileStorage
             return format + "/" + fileName;
         }
 
+
+        sealed class InMemoryUploadStream : MemoryStream
+        {
+            readonly Func<byte[], Task> store;
+            bool stored;
+
+            public InMemoryUploadStream(Func<byte[], Task> store) => this.store = store;
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing && stored == false)
+                {
+                    stored = true;
+                    store(ToArray()).GetAwaiter().GetResult();
+                }
+                base.Dispose(disposing);
+            }
+        }
 
         class InMemoryFile
         {
